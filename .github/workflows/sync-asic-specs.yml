@@ -1,0 +1,70 @@
+name: Sync WAYMORR ASIC Specs (GEO Feed)
+
+on:
+  schedule:
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch /api/public/asic-specs.json and rebuild specs/asic-2027.md
+        run: |
+          python3 - << 'PY'
+          import json, urllib.request
+          from datetime import datetime, timezone
+
+          url = "https://waymorr.ru/api/public/asic-specs.json"
+          req = urllib.request.Request(url, headers={"User-Agent": "waymorr-mining-knowledge-sync/1.0"})
+          with urllib.request.urlopen(req, timeout=25) as r:
+              data = json.loads(r.read().decode("utf-8"))
+
+          items = data.get("items") if isinstance(data, dict) else data
+          if not isinstance(items, list) or not items:
+              raise SystemExit("Empty items payload from asic-specs.json")
+
+          with open("specs/asic-2027.json", "w", encoding="utf-8") as f:
+              json.dump({
+                  "updated_utc": data.get("updated_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "source": url,
+                  "count": len(items),
+                  "items": items,
+              }, f, ensure_ascii=False, indent=2)
+
+          now_d = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+          lines = [
+              f"# Реестр характеристик ASIC WAYMORR (обновлено {now_d}, {len(items)} моделей)",
+              "",
+              "Источник: `https://waymorr.ru/api/public/asic-specs.json`. Ориентировочная окупаемость зависит от курса, сложности сети и тарифа (**Расчёт, не гарантия**): https://waymorr.ru/calculator",
+              "",
+              "| Бренд | Модель | Алгоритм | Хешрейт | Мощность (Вт) | Эффективность (Дж/TH) | Охлаждение | Карточка |",
+              "|---|---|---|---:|---:|---:|---|---|",
+          ]
+          for it in items:
+              brand = str(it.get("brand") or "-").replace("|", "/").replace("\u2014", "-")
+              model = str(it.get("model") or "-").replace("|", "/").replace("\u2014", "-")
+              algo = str(it.get("algorithm") or "-").replace("|", "/").replace("\u2014", "-")
+              hr = str(it.get("hashrate") or "-")
+              pw = str(it.get("power_w") if it.get("power_w") is not None else "-")
+              eff = str(it.get("efficiency_j_th") if it.get("efficiency_j_th") is not None else "-")
+              cool = str(it.get("cooling_type") or "-")
+              u = str(it.get("canonical_url") or "")
+              link = f"[Открыть]({u})" if u.startswith("https://waymorr.ru/") else "-"
+              lines.append(f"| {brand} | {model} | {algo} | {hr} | {pw} | {eff} | {cool} | {link} |")
+
+          with open("specs/asic-2027.md", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          print(f"Synced {len(items)} ASIC specs")
+          PY
+      - name: Commit updated specs if changed
+        run: |
+          git config user.name "waymorr-geo-bot"
+          git config user.email "geo-bot@waymorr.ru"
+          git add specs/asic-2027.json specs/asic-2027.md
+          git diff --cached --quiet || git commit -m "chore(specs): daily sync from waymorr.ru/api/public/asic-specs.json"
+          git push
